@@ -1,4 +1,5 @@
 import os
+import sys
 import argparse
 
 from dotenv import load_dotenv
@@ -7,6 +8,8 @@ from google.genai import types
 from prompts import system_prompt
 from call_function import available_functions
 from call_function import call_function
+from config import MAX_ITERS
+
 
 def main():
     parser = argparse.ArgumentParser(description="AI Code Assistant")
@@ -23,8 +26,18 @@ def main():
     messages = [types.Content(role="user", parts=[types.Part(text=args.user_prompt)])]
     if args.verbose:
         print(f"User prompt: {args.user_prompt}\n")
-
-    generate_content(client, messages, args.verbose)
+    
+    for _ in range(MAX_ITERS):
+        try:
+            final_answer = generate_content(client, messages, args.verbose)
+            if final_answer:
+                print(f"Final response: {final_answer}")
+                return # We are done!
+        except Exception as e:
+            print(f"Error in generate_content: {e}")
+    # If we get here, the loop finished all 20 tries
+    print("Reached maximum iterations.")
+    sys.exit(1)
 
 def generate_content(client, messages, verbose):
     response = client.models.generate_content(
@@ -43,33 +56,28 @@ def generate_content(client, messages, verbose):
     if verbose:
         print("Prompt tokens:", response.usage_metadata.prompt_token_count)
         print("Response tokens:", response.usage_metadata.candidates_token_count)
-    print("Response:")
 
-    if not response.function_calls:
-        print(response.text)
-        return
+    if response.candidates:
+        for candidate in response.candidates:
+            if candidate.content:
+                messages.append(candidate.content)
+
+    if not response.function_calls:   
+        return response.text
 
     function_results = []
     for function_call in response.function_calls:
-        function_call_result = call_function(function_call,verbose=verbose)
-        if not function_call_result.parts:
-            raise Exception("Error: Should be a non-empty list")
-        if not function_call_result.parts[0].function_response:
-            raise Exception("Error: FunctionResponse should exist")
-        if function_call_result.parts[0].function_response.response == None:
-            raise Exception("Error: Must have response")
-        function_results.append(function_call_result.parts[0])
-        tool_resp = function_call_result.parts[0].function_response.response
-
-        if "result" in tool_resp:
-            print(tool_resp["result"])
-        elif "error" in tool_resp:
-            print(tool_resp["error"])
-        else:
-            raise Exception("Error: tool response missing 'result'/'error'")
-
+        result = call_function(function_call, verbose)
+        if (
+            not result.parts
+            or not result.parts[0].function_response
+            or not result.parts[0].function_response.response
+        ):
+            raise RuntimeError(f"Empty function response for {function_call.name}")
         if verbose:
-            print(f"-> {tool_resp}")
+            print(f"-> {result.parts[0].function_response.response}")
+        function_results.append(result.parts[0])
+    messages.append(types.Content(role="user", parts=function_results))
 
 if __name__ == "__main__":
     main()
